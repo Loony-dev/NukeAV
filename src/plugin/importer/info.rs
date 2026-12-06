@@ -16,7 +16,10 @@ pub struct CachedMetadata {
     pub audio_channels: i32,
     pub audio_sample_rate: f32,
     pub frame_rate: i64,
+    pub vid_scale: i32,
+    pub vid_sample_size: i32,
     pub vid_duration: i32,
+    pub vid_frames: i64,
     pub aud_duration: i64,
 }
 
@@ -42,7 +45,10 @@ pub unsafe fn handle_get_info8(_std_parms: *mut crate::imStdParms, param1: *mut 
             file_info.vidInfo.imageHeight = cached.height;
             file_info.vidInfo.depth = if cached.bit_depth > 8 { 40 } else { 32 };
             file_info.vidInfo.frameRate = cached.frame_rate;
+            file_info.vidScale = cached.vid_scale;
+            file_info.vidSampleSize = cached.vid_sample_size;
             file_info.vidDuration = cached.vid_duration;
+            file_info.vidDurationInFrames = cached.vid_frames;
             file_info.hasAudio = if cached.has_audio { 1 } else { 0 };
             if cached.has_audio {
                 file_info.audInfo.numChannels = cached.audio_channels;
@@ -148,12 +154,17 @@ pub unsafe fn handle_get_info8(_std_parms: *mut crate::imStdParms, param1: *mut 
         0.0
     };
 
-    if duration_sec > 0.0 {
-        let frames = duration_sec * fps;
-        file_info.vidDuration = frames as i32;
-    } else {
-        file_info.vidDuration = 0;
-    }
+    // vidDuration is expressed in the vidScale/vidSampleSize timebase, not in
+    // frames. Leaving the timebase unset made After Effects divide the frame
+    // count by its default sample size (a 55-minute 23.976 fps episode showed
+    // up as 3 seconds). Publish the exact rational rate and duration in it.
+    let (scale, sample_size) = if fps_den > 0 && fps_num > 0 { (fps_num, fps_den) } else { (24, 1) };
+    file_info.vidScale = scale as i32;
+    file_info.vidSampleSize = sample_size as i32;
+    let frames: i64 = if duration_sec > 0.0 { (duration_sec * fps).round() as i64 } else { 0 };
+    file_info.vidDuration = (frames * sample_size).min(i32::MAX as i64) as i32;
+    // Hosts prefer this when set (vidDuration is then ignored).
+    file_info.vidDurationInFrames = frames;
 
     if audio_stream_idx != -1 {
         let audio_stream = *(*fmt_ctx).streams.add(audio_stream_idx as usize);
@@ -191,7 +202,10 @@ pub unsafe fn handle_get_info8(_std_parms: *mut crate::imStdParms, param1: *mut 
         audio_channels: file_info.audInfo.numChannels,
         audio_sample_rate: file_info.audInfo.sampleRate,
         frame_rate: file_info.vidInfo.frameRate,
+        vid_scale: file_info.vidScale,
+        vid_sample_size: file_info.vidSampleSize,
         vid_duration: file_info.vidDuration,
+        vid_frames: frames,
         aud_duration: file_info.audDuration,
     };
     if let Ok(mut guard) = cache.lock() {
