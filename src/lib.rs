@@ -26,13 +26,17 @@ fn get_log_file() -> MutexGuard<'static, Option<std::fs::File>> {
 
 #[macro_export]
 macro_rules! log_debug {
-    ($($arg:tt)*) => {
+    // The inner block matters: without it the `guard` binding leaks into the
+    // caller's scope and keeps LOG_FILE locked until that function returns, so
+    // the next log_debug! in the same function self-deadlocks (std Mutex is not
+    // re-entrant). This froze After Effects 2027 at startup inside imInit.
+    ($($arg:tt)*) => {{
         let mut guard = crate::get_log_file();
         if let Some(file) = guard.as_mut() {
             let _ = std::io::Write::write_all(file, format!($($arg)*).as_bytes());
             let _ = std::io::Write::write_all(file, b"\n");
         }
-    };
+    }};
 }
 
 pub mod plugin;
