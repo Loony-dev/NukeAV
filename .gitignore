@@ -4,3 +4,4 @@
 .idea/
 sdk/*.zip
 /vcpkg/
+sdk/Premiere Pro*

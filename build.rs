@@ -4,6 +4,35 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::fs;
 
+// vcpkg is pinned to the last revision that ships FFmpeg 8.1.x (libavcodec 62 /
+// libavutil 60 / libavformat 62). src/ffi/ffmpeg.rs is a bindgen snapshot of
+// exactly those headers; vcpkg moved to FFmpeg 9 (libavcodec 63, libavutil 61)
+// on 2026-08-08, a major ABI bump that changes struct layouts the plugin reads
+// directly. Bump this together with regenerating src/ffi/ffmpeg.rs.
+const VCPKG_COMMIT: &str = "c334a542ca3710a6da2142436ef7020abe022718";
+
+fn bootstrap_vcpkg(vcpkg_dir: &Path, target_os: &str) -> std::process::ExitStatus {
+    if target_os == "windows" {
+        Command::new("cmd")
+            .args(["/C", "bootstrap-vcpkg.bat"])
+            .current_dir(vcpkg_dir)
+            .status().unwrap()
+    } else {
+        let sh_status = Command::new("sh")
+            .arg("bootstrap-vcpkg.sh")
+            .current_dir(vcpkg_dir)
+            .status().unwrap();
+        if sh_status.success() {
+            sh_status
+        } else {
+            Command::new("bash")
+                .arg("bootstrap-vcpkg.sh")
+                .current_dir(vcpkg_dir)
+                .status().unwrap()
+        }
+    }
+}
+
 fn hack_portfile(vcpkg_dir: &Path) {
     let portfile = vcpkg_dir.join("ports").join("ffmpeg").join("portfile.cmake");
     
@@ -279,33 +308,13 @@ fn main() {
             .status().unwrap();
         if !status.success() { panic!("Failed to clone vcpkg"); }
 
-        let bootstrap_status = if target_os == "windows" {
-            Command::new("cmd")
-                .args(["/C", "bootstrap-vcpkg.bat"])
-                .current_dir(&vcpkg_dir)
-                .status().unwrap()
-        } else if target_os == "macos" {
-            // macOS: try sh first (bootstrap-vcpkg.sh), fall back to bash if needed
-            let sh_status = Command::new("sh")
-                .arg("bootstrap-vcpkg.sh")
-                .current_dir(&vcpkg_dir)
-                .status().unwrap();
-            if sh_status.success() {
-                sh_status
-            } else {
-                // Fall back to bash on macOS
-                Command::new("bash")
-                    .arg("bootstrap-vcpkg.sh")
-                    .current_dir(&vcpkg_dir)
-                    .status().unwrap()
-            }
-        } else {
-            // Linux - use sh
-            Command::new("sh")
-                .arg("bootstrap-vcpkg.sh")
-                .current_dir(&vcpkg_dir)
-                .status().unwrap()
-        };
+        let status = Command::new("git")
+            .args(["checkout", VCPKG_COMMIT])
+            .current_dir(&vcpkg_dir)
+            .status().unwrap();
+        if !status.success() { panic!("Failed to check out pinned vcpkg revision {VCPKG_COMMIT}"); }
+
+        let bootstrap_status = bootstrap_vcpkg(&vcpkg_dir, &target_os);
         if !bootstrap_status.success() { panic!("Failed to bootstrap vcpkg"); }
 
         hack_portfile(&vcpkg_dir);
@@ -337,12 +346,25 @@ fn main() {
             .current_dir(&vcpkg_dir)
             .status();
 
-        let pull_status = Command::new("git")
-            .args(["pull"])
+        // Keep the checkout on the pinned revision (see VCPKG_COMMIT) instead of
+        // pulling the latest ports, which would bring in an ABI-incompatible FFmpeg.
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
             .current_dir(&vcpkg_dir)
-            .status().unwrap();
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let on_pinned_revision = head == VCPKG_COMMIT || {
+            let _ = Command::new("git").args(["fetch", "origin"]).current_dir(&vcpkg_dir).status();
+            Command::new("git")
+                .args(["checkout", VCPKG_COMMIT])
+                .current_dir(&vcpkg_dir)
+                .status()
+                .is_ok_and(|s| s.success())
+                && bootstrap_vcpkg(&vcpkg_dir, &target_os).success()
+        };
 
-        if pull_status.success() {
+        if on_pinned_revision {
             hack_portfile(&vcpkg_dir);
 
             let vcpkg_binary = if target_os == "windows" {
