@@ -197,3 +197,18 @@ pub fn should_avoid_audio_conform() -> bool {
 pub fn output_channels(source_channels: i32) -> usize {
     if source_channels > 2 { 2 } else if source_channels < 1 { 1 } else { source_channels as usize }
 }
+
+/// PrTime ticks -> frame index. `ticks * fps_num` overflows i64 for NTSC rates
+/// (fps_num = 24000/30000/60000) after ~25 minutes, which produced negative or
+/// wrapped frame numbers deep into an episode; do the math in i128 and round to
+/// the nearest frame.
+pub fn ticks_to_frame(ticks: i64, fps_num: i64, fps_den: i64) -> i32 {
+    const TICKS_PER_SEC: i128 = 254_016_000_000;
+    if fps_num <= 0 || fps_den <= 0 {
+        return 0;
+    }
+    let n = ticks as i128 * fps_num as i128;
+    let d = fps_den as i128 * TICKS_PER_SEC;
+    let f = if n >= 0 { (n + d / 2) / d } else { (n - d / 2) / d };
+    f.clamp(i32::MIN as i128, i32::MAX as i128) as i32
+}

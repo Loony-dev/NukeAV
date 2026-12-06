@@ -110,8 +110,7 @@ pub unsafe extern "C" fn async_importer_entry(selector: c_int, param: *mut c_voi
                     let importer_data = &*(async_data.importer_data_ptr as *const ImporterData);
                     
                     let frame_time = (*request).inSourceRec.inFrameTime;
-                    const TICKS_PER_SEC: i64 = 254016000000;
-                    let frame_number = ((frame_time * async_data.fps_num) / (async_data.fps_den * TICKS_PER_SEC)) as i32;
+                    let frame_number = crate::utils::importer::ticks_to_frame(frame_time, async_data.fps_num, async_data.fps_den);
                     
                     let (lock, _cvar) = &*importer_data.cache;
                     let mut state = lock.lock().unwrap();
@@ -197,8 +196,7 @@ unsafe fn handle_ai_get_frame(param: *mut c_void) -> prMALError {
 
     // Convert PrTime to a frame number (PrTime ticks = 254016000000 per second).
     // Use integer arithmetic to avoid precision loss on long timelines.
-    const TICKS_PER_SEC: i64 = 254016000000;
-    let frame_number = ((frame_time * async_data.fps_num) / (async_data.fps_den * TICKS_PER_SEC)) as i32;
+    let frame_number = crate::utils::importer::ticks_to_frame(frame_time, async_data.fps_num, async_data.fps_den);
 
     crate::log_debug!(
         "handle_ai_get_frame: frame_time={}, frame_number={}, fps={}/{}",
@@ -466,8 +464,7 @@ pub unsafe fn handle_get_source_video(param1: *mut c_void, param2: *mut c_void) 
     };
     
     // Integer arithmetic for PrTime to frame conversion
-    const TICKS_PER_SEC: i64 = 254016000000;
-    let frame_number = ((frame_time * fps_num) / (fps_den * TICKS_PER_SEC)) as i32;
+    let frame_number = crate::utils::importer::ticks_to_frame(frame_time, fps_num, fps_den);
     
     let mut chosen_fmt = PrPixelFormat_PrPixelFormat_BGRA_4444_8u;
     let mut chosen_width = 1920;

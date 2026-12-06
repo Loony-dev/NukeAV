@@ -59,6 +59,7 @@ pub fn worker_thread_loop(
                 }
 
                 // Lock context to perform seek and decode
+                let decode_t0 = std::time::Instant::now();
                 let mut ffmpeg_guard = ffmpeg.lock().unwrap();
                 let ffmpeg = &mut *ffmpeg_guard;
 
@@ -245,6 +246,7 @@ pub fn worker_thread_loop(
                     }
                 }
 
+                crate::log_debug!("[timing] decode frame={} took {} ms (last_decoded={})", requested_frame, decode_t0.elapsed().as_millis(), last_decoded_frame);
                 // Notify waiters
                 {
                     let mut cache_guard = cache.0.lock().unwrap();
@@ -330,6 +332,7 @@ pub unsafe fn handle_import_image(param1: *mut c_void, param2: *mut c_void) -> p
     }
 
     // Frame is decoded, now scale/convert it using a cached SwsContext
+    let convert_t0 = std::time::Instant::now();
     let target_pix_fmt = import_image.pixformat;
     let mut return_error = malUnknownError as prMALError;
 
@@ -453,7 +456,8 @@ pub unsafe fn handle_import_image(param1: *mut c_void, param2: *mut c_void) -> p
     }
 
     av_frame_free(&mut target_frame);
-    
+
+    crate::log_debug!("[timing] convert frame={} {}x{} fmt={} took {} ms", requested_frame, dst_w, dst_h, pix_fmt, convert_t0.elapsed().as_millis());
     crate::log_debug!("handle_import_image returned: {} for frame={}", return_error, requested_frame);
     
     return_error
