@@ -190,3 +190,10 @@ pub fn should_avoid_audio_conform() -> bool {
     
     true // default fallback
 }
+
+/// Number of audio channels we hand to the host. Multichannel (5.1/7.1) sources
+/// are downmixed to stereo: After Effects mixes in stereo, and AE/PPro both
+/// accept a stereo clip from any layout.
+pub fn output_channels(source_channels: i32) -> usize {
+    if source_channels > 2 { 2 } else if source_channels < 1 { 1 } else { source_channels as usize }
+}

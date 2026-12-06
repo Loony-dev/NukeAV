@@ -7,8 +7,15 @@ use std::sync::{Arc, Mutex, Condvar};
 use std::time::Duration;
 
 // Constants for decoding logic
-const SEEK_THRESHOLD_FRAMES: i32 = 10;          // Frames ahead before seeking
-const MAX_DECODE_ATTEMPTS: i32 = 1000;          // Max decode loop iterations
+// Long-GOP sources (H.264/HEVC web releases) put keyframes 100-300 frames apart.
+// Decoding forward from the current position is far cheaper than a seek that
+// lands on an earlier keyframe, so only seek for genuinely large jumps.
+const SEEK_THRESHOLD_FRAMES: i32 = 120;         // Frames ahead before seeking
+const MAX_DECODE_ATTEMPTS: i32 = 20000;         // Max decode loop iterations (covers a full long GOP)
+// While decoding forward to a target we also cache the frames just before it:
+// retiming tools (Twixtor, Pixel Motion Blur, frame blending) ask for
+// neighbours right after the target, and scrubbing backwards hits them too.
+const PREROLL_CACHE_FRAMES: i32 = 8;
 const CONDVAR_TIMEOUT_SECS: u64 = 5;            // Condvar wait timeout
 
 // AV_NOPTS_VALUE = INT64_MIN (i64::MIN) per FFmpeg definition
@@ -76,11 +83,14 @@ pub fn worker_thread_loop(
                     // Only seek if going backwards or jumping forward by more than SEEK_THRESHOLD_FRAMES
                     let needs_seek = requested_frame < last_decoded_frame || requested_frame > last_decoded_frame + SEEK_THRESHOLD_FRAMES;
                     if needs_seek {
+                        // Land on the keyframe at or before the target and decode
+                        // forward. AVSEEK_FLAG_ANY would start decoding mid-GOP,
+                        // which for H.264/HEVC yields corrupted or wrong frames.
                         av_seek_frame(
                             ffmpeg.format_ctx,
                             video_stream_idx,
                             target_pts,
-                            (AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY) as i32,
+                            AVSEEK_FLAG_BACKWARD as i32,
                         );
                         avcodec_flush_buffers(ffmpeg.codec_ctx);
                     }
@@ -99,6 +109,8 @@ pub fn worker_thread_loop(
                             let target_frame = if is_hw {
                                 sw_frame = av_frame_alloc();
                                 if av_hwframe_transfer_data(sw_frame, ffmpeg.frame, 0) == 0 {
+                                    // keep colour tags (matrix/range) for the YUV->RGB step
+                                    av_frame_copy_props(sw_frame, ffmpeg.frame);
                                     (*sw_frame).pts = (*ffmpeg.frame).pts;
                                     (*sw_frame).best_effort_timestamp = (*ffmpeg.frame).best_effort_timestamp;
                                     sw_frame
@@ -146,6 +158,24 @@ pub fn worker_thread_loop(
                                 break;
                             }
                             if decoded_frame < requested_frame {
+                                if decoded_frame >= requested_frame - PREROLL_CACHE_FRAMES {
+                                    let mut cache_guard = cache.0.lock().unwrap();
+                                    if !cache_guard.frame_cache.iter().any(|f| f.frame_number == decoded_frame) {
+                                        let cloned = av_frame_clone(target_frame);
+                                        if !cloned.is_null() {
+                                            let limit = crate::utils::importer::get_dynamic_cache_size();
+                                            if cache_guard.frame_cache.len() >= limit {
+                                                if let Some(mut oldest) = cache_guard.frame_cache.pop_front() {
+                                                    av_frame_free(&mut oldest.frame);
+                                                }
+                                            }
+                                            cache_guard.frame_cache.push_back(CachedFrame {
+                                                frame_number: decoded_frame,
+                                                frame: cloned,
+                                            });
+                                        }
+                                    }
+                                }
                                 if !sw_frame.is_null() {
                                     av_frame_free(&mut sw_frame);
                                 }
@@ -309,7 +339,9 @@ pub unsafe fn handle_import_image(param1: *mut c_void, param2: *mut c_void) -> p
     let sws_flag = if is_hdr_path {
         SWS_BICUBIC as i32  // Higher quality for HDR
     } else {
-        SWS_FAST_BILINEAR as i32  // Fast for SDR
+        // Accurate rounding + full horizontal chroma interpolation: visually
+        // matches Adobe's own decoders; FAST_BILINEAR smeared 4:2:0 chroma.
+        (SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT) as i32
     };
 
     let run_sws = |dst_fmt: AVPixelFormat, dest_data: &mut [*mut u8; 4], dest_linesize: &mut [i32; 4]| -> bool {
@@ -347,6 +379,18 @@ pub unsafe fn handle_import_image(param1: *mut c_void, param2: *mut c_void) -> p
             if ctx.is_null() {
                 return false;
             }
+            // libswscale assumes BT.601 unless told otherwise, which shifts the
+            // colours of every HD/UHD clip (they are BT.709). Use the stream's
+            // tagged matrix, falling back to the usual SD/HD convention.
+            let cs = match (*target_frame).colorspace {
+                AVCOL_SPC_BT709 => SWS_CS_ITU709 as i32,
+                AVCOL_SPC_BT2020_NCL | AVCOL_SPC_BT2020_CL => SWS_CS_BT2020 as i32,
+                AVCOL_SPC_BT470BG | AVCOL_SPC_SMPTE170M | AVCOL_SPC_FCC => SWS_CS_ITU601 as i32,
+                _ => if (*target_frame).height >= 720 { SWS_CS_ITU709 as i32 } else { SWS_CS_ITU601 as i32 },
+            };
+            let src_full_range = if (*target_frame).color_range == AVCOL_RANGE_JPEG { 1 } else { 0 };
+            let coeffs = sws_getCoefficients(cs);
+            sws_setColorspaceDetails(ctx, coeffs, src_full_range, coeffs, 1, 0, 1 << 16, 1 << 16);
             *sws_guard = Some(CachedSws { ctx, params });
         }
         let ctx = sws_guard.as_ref().unwrap().ctx;

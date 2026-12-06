@@ -106,8 +106,8 @@ pub unsafe fn handle_get_info8(_std_parms: *mut crate::imStdParms, param1: *mut 
     // Match by decoder name instead of numeric codec IDs: FFmpeg has renumbered
     // AVCodecID values across major versions (e.g. AV1 225 -> 222 in FFmpeg 8),
     // so compiled-in constants can reject files the runtime FFmpeg accepts.
-    if !matches!(codec_name.as_str(), "av1" | "vp9" | "vp8") {
-        crate::log_debug!("Importer info8 rejected file: codec not AV1/VP9/VP8");
+    if !matches!(codec_name.as_str(), "av1" | "vp9" | "vp8" | "h264" | "hevc") {
+        crate::log_debug!("Importer info8 rejected file: codec not AV1/VP9/VP8/H.264/HEVC");
         avformat_close_input(&mut fmt_ctx);
         return PrImporterReturnValue_imBadFile as prMALError;
     }
@@ -160,7 +160,7 @@ pub unsafe fn handle_get_info8(_std_parms: *mut crate::imStdParms, param1: *mut 
         let audio_codec_par = (*audio_stream).codecpar;
         
         file_info.hasAudio = 1;
-        file_info.audInfo.numChannels = (*audio_codec_par).ch_layout.nb_channels;
+        file_info.audInfo.numChannels = crate::utils::importer::output_channels((*audio_codec_par).ch_layout.nb_channels) as i32;
         file_info.audInfo.sampleRate = (*audio_codec_par).sample_rate as f32;
         file_info.audInfo.sampleType = PrAudioSampleType_kPrAudioSampleType_32BitFloat;
         

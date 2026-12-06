@@ -74,6 +74,15 @@ pub unsafe fn handle_open_file8(std_parms: *mut imStdParms, param1: *mut c_void,
         return malUnknownError as prMALError;
     }
 
+    // The video demuxer context only needs the video stream: drop every other
+    // stream at the demuxer so MKVs with several audio/subtitle tracks don't
+    // flood the decode loop with packets we would throw away anyway.
+    for i in 0..(*fmt_ctx).nb_streams {
+        if i as i32 != video_stream_idx {
+            (*(*(*fmt_ctx).streams.add(i as usize))).discard = AVDISCARD_ALL;
+        }
+    }
+
     let video_stream = *(*fmt_ctx).streams.add(video_stream_idx as usize);
     let video_codec_par = (*video_stream).codecpar;
     
@@ -90,8 +99,8 @@ pub unsafe fn handle_open_file8(std_parms: *mut imStdParms, param1: *mut c_void,
     // Match by decoder name instead of numeric codec IDs: FFmpeg has renumbered
     // AVCodecID values across major versions (e.g. AV1 225 -> 222 in FFmpeg 8),
     // so compiled-in constants can reject files the runtime FFmpeg accepts.
-    if !matches!(codec_name.as_str(), "av1" | "vp9" | "vp8") {
-        crate::log_debug!("Importer rejected file: codec not AV1/VP9/VP8");
+    if !matches!(codec_name.as_str(), "av1" | "vp9" | "vp8" | "h264" | "hevc") {
+        crate::log_debug!("Importer rejected file: codec not AV1/VP9/VP8/H.264/HEVC");
         avformat_close_input(&mut fmt_ctx);
         return PrImporterReturnValue_imBadFile as prMALError;
     }
@@ -202,7 +211,12 @@ pub unsafe fn handle_open_file8(std_parms: *mut imStdParms, param1: *mut c_void,
                         let channels = (*audio_codec_ctx).ch_layout.nb_channels;
                         
                         let in_ch_layout = (*audio_codec_ctx).ch_layout;
-                        let out_ch_layout = (*audio_codec_ctx).ch_layout;
+                        let out_channels = crate::utils::importer::output_channels(channels) as i32;
+                        let mut out_ch_layout = (*audio_codec_ctx).ch_layout;
+                        if out_channels != channels {
+                            // 5.1/7.1 -> stereo (swresample applies the standard downmix matrix)
+                            av_channel_layout_default(&mut out_ch_layout, out_channels);
+                        }
                         
                         let err = swr_alloc_set_opts2(
                             &mut swr_ctx,
@@ -220,7 +234,7 @@ pub unsafe fn handle_open_file8(std_parms: *mut imStdParms, param1: *mut c_void,
                             swr_ctx = ptr::null_mut();
                         }
                         
-                        audio_buffer = vec![Vec::new(); channels as usize];
+                        audio_buffer = vec![Vec::new(); out_channels as usize];
                     } else {
                         avcodec_free_context(&mut audio_codec_ctx);
                         audio_codec_ctx = ptr::null_mut();
@@ -245,6 +259,12 @@ pub unsafe fn handle_open_file8(std_parms: *mut imStdParms, param1: *mut c_void,
     if audio_stream_idx != -1 && !audio_codec_ctx.is_null() {
         if avformat_open_input(&mut audio_format_ctx, path_c.as_ptr(), ptr::null_mut(), ptr::null_mut()) != 0 {
             audio_format_ctx = ptr::null_mut();
+        } else {
+            for i in 0..(*audio_format_ctx).nb_streams {
+                if i as i32 != audio_stream_idx {
+                    (*(*(*audio_format_ctx).streams.add(i as usize))).discard = AVDISCARD_ALL;
+                }
+            }
         }
     }
     if audio_format_ctx.is_null() {

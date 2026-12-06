@@ -13,31 +13,17 @@ pub unsafe fn handle_get_ind_format(param1: *mut c_void, param2: *mut c_void) ->
     let format_rec = &mut *format_rec;
 
     if index == 0 {
-        format_rec.filetype = i32::from_be_bytes(*b"MKV ");
-        copy_c_str("Matroska Video (Nuke)", &mut format_rec.FormatName);
+        format_rec.filetype = i32::from_be_bytes(*b"NKMV");
+        copy_c_str("Matroska Video (NukeAV MKV)", &mut format_rec.FormatName);
         copy_c_str("mkv", &mut format_rec.FormatShortName);
         copy_c_str("mkv", &mut format_rec.PlatformExtension);
         format_rec.flags = 0;
         malNoError as prMALError
     } else if index == 1 {
-        format_rec.filetype = i32::from_be_bytes(*b"WEBM");
-        copy_c_str("WebM Video (Nuke)", &mut format_rec.FormatName);
+        format_rec.filetype = i32::from_be_bytes(*b"NKWB");
+        copy_c_str("WebM Video (NukeAV MKV)", &mut format_rec.FormatName);
         copy_c_str("webm", &mut format_rec.FormatShortName);
         copy_c_str("webm", &mut format_rec.PlatformExtension);
-        format_rec.flags = 0;
-        malNoError as prMALError
-    } else if index == 2 {
-        format_rec.filetype = i32::from_be_bytes(*b"MP4 ");
-        copy_c_str("MPEG-4 Video (Nuke)", &mut format_rec.FormatName);
-        copy_c_str("mp4", &mut format_rec.FormatShortName);
-        copy_c_str("mp4", &mut format_rec.PlatformExtension);
-        format_rec.flags = 0;
-        malNoError as prMALError
-    } else if index == 3 {
-        format_rec.filetype = i32::from_be_bytes(*b"MOV ");
-        copy_c_str("QuickTime Movie (Nuke)", &mut format_rec.FormatName);
-        copy_c_str("mov", &mut format_rec.FormatShortName);
-        copy_c_str("mov", &mut format_rec.PlatformExtension);
         format_rec.flags = 0;
         malNoError as prMALError
     } else {
